@@ -1,0 +1,38 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+*.egg
+
+# Virtual environments & package managers
+.venv/
+env/
+venv/
+.uv/
+
+# Environment Variables & Secrets (CRITICAL)
+.env
+.env.*
+.env.local
+!.env.example
+
+# Local Vector Database & Runtime Documents
+docs/chroma/
+docs/youtube/
+*.sqlite3
+
+# Operating System & IDE Artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
