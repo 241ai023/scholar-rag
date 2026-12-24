@@ -1,16 +1,13 @@
 import os
 import time
 from datetime import datetime
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-# LangGraph and LangChain imports
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.graph import START, MessagesState, StateGraph
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+import rag
 from langchain_community.vectorstores import Chroma
 from langchain_groq import ChatGroq
 from langchain_community.embeddings import HuggingFaceEmbeddings
@@ -246,6 +243,14 @@ html, body, [class*="css"] {
 pre, code {
     font-family: 'JetBrains Mono', monospace !important;
 }
+@media (max-width: 640px) {
+    .hero-container { padding: 1rem; }
+    .hero-title { font-size: 1.6rem; }
+    .stTabs [data-baseweb="tab-list"] { overflow-x: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .pulse-dot { animation: none !important; }
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -288,26 +293,12 @@ def get_chat_model(model_name: str, temperature: float, max_tokens: int, api_key
     )
 
 
-@st.cache_resource(show_spinner=False)
-def get_langgraph_app(_model_instance):
-    """Builds and caches the compiled LangGraph workflow with conversation memory."""
-    def call_model(state: MessagesState):
-        system_prompt = (
-            "You are an authoritative, helpful academic assistant specializing in embedded systems and computer engineering. "
-            "Use the provided retrieved context pieces to answer the question accurately, concisely, and with technical rigor. "
-            "If the context does not provide sufficient evidence to answer, state that transparently. "
-            "Format your answer cleanly with bullet points or code snippets where appropriate."
-        )
-        messages = [SystemMessage(content=system_prompt)] + state["messages"]
-        response = _model_instance.invoke(messages)
-        return {"messages": response}
-
-    workflow = StateGraph(state_schema=MessagesState)
-    workflow.add_node("model", call_model)
-    workflow.add_edge(START, "model")
-
-    memory = MemorySaver()
-    return workflow.compile(checkpointer=memory)
+def show_passages(passages):
+    if passages:
+        with st.expander("Retrieved passages · lower distance means a closer match"):
+            for i, p in enumerate(passages, 1):
+                st.text(f"{rag.reference(i, p)} · Distance {p['score']:.4f}")
+                st.text(p["text"])
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -318,14 +309,9 @@ def get_collection_stats(persist_dir: str) -> Dict[str, Any]:
         if not os.path.exists(persist_dir):
             return {"count": 0, "collections": []}
         client = chromadb.PersistentClient(path=persist_dir)
-        colls = client.list_collections()
-        total_chunks = 0
-        names = []
-        for c in colls:
-            names.append(c.name)
-            coll = client.get_collection(c.name)
-            total_chunks += coll.count()
-        return {"count": total_chunks, "collections": names}
+        names = [getattr(c, "name", str(c)) for c in client.list_collections()]
+        count = client.get_collection("langchain").count() if "langchain" in names else 0
+        return {"count": count, "collections": names}
     except Exception:
         return {"count": 0, "collections": []}
 
@@ -354,8 +340,8 @@ def get_source_documents_list(data_dir: str) -> List[Dict[str, Any]]:
 # ==========================================
 if "messages" not in st.session_state:
     st.session_state.messages = []
-if "thread_id" not in st.session_state:
-    st.session_state.thread_id = f"session_{int(time.time())}"
+if "notice" in st.session_state:
+    st.success(st.session_state.pop("notice"))
 if "query_input" not in st.session_state:
     st.session_state.query_input = ""
 
@@ -432,7 +418,6 @@ with st.sidebar:
     with c1:
         if st.button("🧹 Clear Chat", use_container_width=True):
             st.session_state.messages = []
-            st.session_state.thread_id = f"session_{int(time.time())}"
             st.toast("Conversation cleared", icon="🧹")
             st.rerun()
     with c2:
@@ -451,6 +436,8 @@ with st.sidebar:
         for m in st.session_state.messages:
             role_label = "Student" if m["role"] == "user" else "Assistant"
             transcript_lines.append(f"### {role_label}\n{m['content']}\n")
+            for i, p in enumerate(m.get("citations", []), 1):
+                transcript_lines.append(rag.reference(i, p) + "\n")
         st.download_button(
             "📥 Export Chat (.md)",
             data="\n".join(transcript_lines),
@@ -461,7 +448,7 @@ with st.sidebar:
 
     st.markdown(
         "<div style='margin-top: 36px; font-size: 0.72rem; color: #64748b; text-align: center;'>"
-        "ScholarRAG • LangChain + LangGraph • ChromaDB • Groq</div>",
+        "ScholarRAG • LangChain • ChromaDB • Groq</div>",
         unsafe_allow_html=True
     )
 
@@ -473,11 +460,9 @@ embeddings = get_embeddings_model(config.EMBEDDING_MODEL_NAME)
 vectordb = get_vector_store(embeddings, config.CHROMA_PERSIST_DIRECTORY)
 
 chat_model = None
-langgraph_app = None
 if GROQ_API_KEY:
     try:
         chat_model = get_chat_model(llm_model_name, temperature, max_tokens, GROQ_API_KEY)
-        langgraph_app = get_langgraph_app(chat_model)
     except Exception as e:
         st.sidebar.error(f"Error initializing ChatGroq: {e}")
 
@@ -490,7 +475,7 @@ st.markdown(
     <div class="hero-container">
         <div>
             <h1 class="hero-title">ScholarRAG Studio</h1>
-            <div class="hero-subtitle">High-fidelity academic document & lecture intelligence powered by LangGraph, ChromaDB, and Groq.</div>
+            <div class="hero-subtitle">High-fidelity academic document & lecture intelligence powered by LangChain, ChromaDB, and Groq.</div>
         </div>
     </div>
     """,
@@ -563,33 +548,11 @@ with tab_chat:
     for msg in st.session_state.messages:
         avatar = "👤" if msg["role"] == "user" else "🎓"
         with st.chat_message(msg["role"], avatar=avatar):
-            st.markdown(msg["content"], unsafe_allow_html=True)
-            if "citations" in msg and msg["citations"]:
-                with st.expander("📑 View Grounding Passages & Relevance Scores", expanded=False):
-                    for cit in msg["citations"]:
-                        score_val = cit.get("score")
-                        if score_val is not None:
-                            conf = max(0, min(100, int(100 / (1 + score_val))))
-                            pill_class = "score-pill-high" if conf >= 70 else "score-pill-med"
-                            score_label = f"Match Score: {conf}% (Dist: {score_val:.3f})"
-                        else:
-                            pill_class = "score-pill-med"
-                            score_label = ""
-
-                        st.markdown(
-                            f'<div class="chunk-card">'
-                            f'<div class="badge-row">'
-                            f'<span class="badge-pill">📄 {cit["doc"]}</span>'
-                            f'<span class="badge-pill">📖 Page {cit["page"]}</span>'
-                            f'<span class="{pill_class}">{score_label}</span>'
-                            f'</div>'
-                            f'<div style="margin-top: 8px; color: #cbd5e1;">{cit["text"]}</div>'
-                            f'</div>',
-                            unsafe_allow_html=True
-                        )
+            st.markdown(msg["content"])
+            show_passages(msg.get("citations"))
 
     # Chat input & submission handling
-    prompt_from_input = st.chat_input("Ask a question about your embedded systems knowledge base...")
+    prompt_from_input = st.chat_input("Ask a question about your documents...")
     active_prompt = prompt_from_input or (st.session_state.query_input if st.session_state.query_input else None)
 
     if active_prompt:
@@ -600,111 +563,40 @@ with tab_chat:
             st.error("⚠️ `GROQ_API_KEY` is missing in `.env`. Please provide it to proceed.")
             st.stop()
 
+        if chat_model is None:
+            st.error("Check your Groq model and key.")
+            st.stop()
         if vectordb is None or stats["count"] == 0:
             st.error("⚠️ Vector store is empty. Please run ingestion under the 'Knowledge Base' tab.")
             st.stop()
 
         # Render user message
-        st.session_state.messages.append({"role": "user", "content": active_prompt})
+        history = st.session_state.messages
         with st.chat_message("user", avatar="👤"):
             st.markdown(active_prompt)
-
-        # Assistant response synthesis with real-time streaming
         with st.chat_message("assistant", avatar="🎓"):
-            with st.spinner("Retrieving knowledge passages..."):
-                try:
-                    # 1. Similarity search
-                    docs = vectordb.similarity_search_with_score(active_prompt, k=top_k)
-                    
-                    citations_data = []
-                    context_chunks = []
-                    
-                    for doc_tuple in docs:
-                        chunk_doc = doc_tuple[0]
-                        chunk_score = float(doc_tuple[1])
-                        src = os.path.basename(chunk_doc.metadata.get("source", "Unknown"))
-                        page = chunk_doc.metadata.get("page", "N/A")
-                        text_content = chunk_doc.page_content.strip()
-                        
-                        citations_data.append({
-                            "doc": src,
-                            "page": page,
-                            "score": chunk_score,
-                            "text": text_content
-                        })
-                        context_chunks.append(text_content)
-
-                    combined_context = "\n\n---\n\n".join(context_chunks)
-
-                    # 2. Prepare streaming LLM messages
-                    sys_prompt = (
-                        "You are an authoritative academic assistant specializing in embedded systems. "
-                        "Use the provided context to answer the question thoroughly and concisely. "
-                        "Cite specific facts from the context. If you cannot answer based on the context, state that clearly."
-                    )
-                    prompt_messages = [
-                        SystemMessage(content=sys_prompt),
-                        HumanMessage(content=f"Context:\n{combined_context}\n\nQuestion: {active_prompt}")
-                    ]
-
-                except Exception as e:
-                    st.error(f"Error during context retrieval: {e}")
+            try:
+                with st.spinner("Retrieving passages..."):
+                    passages = rag.retrieve(vectordb, active_prompt, history, top_k)
+                if not passages:
+                    st.info("No readable passages found. Try a different question.")
                     st.stop()
-
-            # Stream generation in real time
-            def stream_response():
-                for chunk in chat_model.stream(prompt_messages):
-                    if chunk.content:
-                        yield chunk.content
-
-            ai_reply = st.write_stream(stream_response())
-
-            # 3. Format grounded citation box
-            unique_sources = list(dict.fromkeys(c["doc"] for c in citations_data))
-            unique_pages = list(dict.fromkeys(str(c["page"]) for c in citations_data if c["page"] != "N/A"))
-            sources_str = ", ".join(unique_sources) if unique_sources else "N/A"
-            pages_str = ", ".join(unique_pages[:5]) if unique_pages else "N/A"
-            
-            best_score = min([c["score"] for c in citations_data]) if citations_data else None
-            best_conf = max(0, min(100, int(100 / (1 + best_score)))) if best_score is not None else 0
-
-            citation_html = (
-                f'<div class="citation-container">'
-                f'<div><strong style="font-size: 0.85rem; color: #94a3b8;">GROUNDING EVIDENCE</strong></div>'
-                f'<div class="badge-row">'
-                f'<span class="badge-pill">📄 {sources_str}</span>'
-                f'<span class="badge-pill">📖 Pages: {pages_str}</span>'
-                f'<span class="score-pill-high">Match Quality: {best_conf}%</span>'
-                f'</div>'
-                f'</div>'
-            )
-            st.markdown(citation_html, unsafe_allow_html=True)
-
-            # Expandable details
-            with st.expander("📑 View Grounding Passages & Relevance Scores", expanded=False):
-                for cit in citations_data:
-                    score_val = cit.get("score")
-                    conf = max(0, min(100, int(100 / (1 + score_val)))) if score_val is not None else 0
-                    pill_class = "score-pill-high" if conf >= 70 else "score-pill-med"
-                    st.markdown(
-                        f'<div class="chunk-card">'
-                        f'<div class="badge-row">'
-                        f'<span class="badge-pill">📄 {cit["doc"]}</span>'
-                        f'<span class="badge-pill">📖 Page {cit["page"]}</span>'
-                        f'<span class="{pill_class}">Match Score: {conf}% (Dist: {cit["score"]:.3f})</span>'
-                        f'</div>'
-                        f'<div style="margin-top: 8px; color: #cbd5e1;">{cit["text"]}</div>'
-                        f'</div>',
-                        unsafe_allow_html=True
-                    )
-
-            # Persist to session state
-            full_content = f"{ai_reply}\n\n{citation_html}"
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": full_content,
-                "citations": citations_data
-            })
+                prompt = rag.messages(active_prompt, history, passages)
+                reply = st.write_stream(
+                    chunk.content for chunk in chat_model.stream(prompt) if chunk.content
+                )
+                if not reply:
+                    st.warning("Empty response. Please retry.")
+                    st.stop()
+            except Exception as exc:
+                st.error(f"Could not answer ({type(exc).__name__}). Check the model and index.")
+                st.stop()
+            show_passages(passages)
+            history.extend([
+                {"role": "user", "content": active_prompt},
+                {"role": "assistant", "content": reply, "citations": passages},
+            ])
+            st.rerun()
 
 
 # -------------------------------------------------------------
@@ -728,29 +620,19 @@ with tab_knowledge:
         if uploaded_files:
             if st.button("📥 Ingest Uploaded PDFs", type="primary", use_container_width=True):
                 with st.status("Processing and indexing documents...", expanded=True) as status:
-                    saved_count = 0
-                    os.makedirs(config.PDF_SOURCE_DIRECTORY, exist_ok=True)
-                    for uf in uploaded_files:
-                        dest_path = os.path.join(config.PDF_SOURCE_DIRECTORY, uf.name)
-                        with open(dest_path, "wb") as f:
-                            f.write(uf.getbuffer())
-                        saved_count += 1
-                        status.write(f"Saved: `{uf.name}`")
-
-                    status.write("Generating chunk embeddings with E5-Large...")
-                    res = ingest.ingest_all_documents(
-                        pdf_directory=config.PDF_SOURCE_DIRECTORY,
-                        persist_directory=config.CHROMA_PERSIST_DIRECTORY,
-                        embeddings_instance=embeddings
-                    )
-                    status.update(
-                        label=f"Ingestion Complete! {res['chunks_count']} total chunks now indexed.",
-                        state="complete"
-                    )
-                st.cache_data.clear()
-                st.cache_resource.clear()
-                st.toast(f"Successfully indexed {saved_count} PDF(s)!", icon="✅")
-                st.rerun()
+                    try:
+                        pages = []
+                        for upload in uploaded_files:
+                            pages.extend(ingest.read_upload(upload.name, upload.getbuffer()))
+                        result = ingest.split_and_embed_documents(pages, embeddings_instance=embeddings)
+                    except Exception as exc:
+                        status.update(label="Could not index PDFs", state="error")
+                        st.error(str(exc))
+                    else:
+                        st.session_state.notice = f"Added {result['added']} new passages."
+                        st.cache_data.clear()
+                        get_vector_store.clear()
+                        st.rerun()
 
     with col_yt:
         st.markdown("#### 🎥 Ingest YouTube Lecture / Video")
@@ -770,7 +652,7 @@ with tab_knowledge:
                         res = ingest.ingest_all_documents(
                             youtube_url=yt_url_input.strip(),
                             youtube_save_dir=config.YOUTUBE_AUDIO_SAVE_DIRECTORY,
-                            pdf_directory=config.PDF_SOURCE_DIRECTORY,
+                            pdf_directory=None,
                             persist_directory=config.CHROMA_PERSIST_DIRECTORY,
                             embeddings_instance=embeddings
                         )
@@ -779,8 +661,8 @@ with tab_knowledge:
                             state="complete"
                         )
                         st.cache_data.clear()
-                        st.cache_resource.clear()
-                        st.toast("YouTube lecture transcript indexed!", icon="🎉")
+                        get_vector_store.clear()
+                        st.session_state.notice = f"Lecture indexed. Added {res['added']} passages."
                         st.rerun()
                     except Exception as e:
                         status.update(label="YouTube Ingestion Failed", state="error")
@@ -796,23 +678,18 @@ with tab_knowledge:
     else:
         st.info(f"No PDF documents currently found in `{config.PDF_SOURCE_DIRECTORY}`.")
 
-    with st.expander("🛠️ Maintenance: Rebuild Vector Store", expanded=False):
-        st.warning("Re-indexing re-reads all files and regenerates all embeddings from scratch.")
-        if st.button("⚠️ Re-index Entire Knowledge Base", use_container_width=True):
-            with st.status("Re-indexing vector embeddings...", expanded=True) as status:
-                res = ingest.ingest_all_documents(
-                    pdf_directory=config.PDF_SOURCE_DIRECTORY,
-                    persist_directory=config.CHROMA_PERSIST_DIRECTORY,
-                    embeddings_instance=embeddings
-                )
-                status.update(
-                    label=f"Done! {res['chunks_count']} chunks indexed.",
-                    state="complete"
-                )
-            st.cache_data.clear()
-            st.cache_resource.clear()
-            st.toast("Knowledge base re-indexed successfully!", icon="🚀")
-            st.rerun()
+    with st.expander("Sync local PDFs"):
+        st.caption("Refresh changed passages. Deleted files and lectures remain in the index.")
+        if st.button("Sync PDF folder", use_container_width=True):
+            try:
+                result = ingest.ingest_all_documents(embeddings_instance=embeddings)
+            except Exception as exc:
+                st.error(str(exc))
+            else:
+                st.session_state.notice = f"PDF sync finished. Added {result.get('added', 0)} passages."
+                st.cache_data.clear()
+                get_vector_store.clear()
+                st.rerun()
 
 
 # -------------------------------------------------------------
@@ -822,7 +699,7 @@ with tab_sandbox:
     st.subheader("🔍 Semantic Retrieval Diagnostic Sandbox")
     st.markdown(
         "Directly test semantic search against your ChromaDB index without querying Groq. "
-        "Inspect raw chunk text, cosine distance scores, and page alignments."
+        "Inspect raw chunk text, retrieval distances (lower is closer), and page alignments."
     )
 
     s_col1, s_col2 = st.columns([3, 1])
@@ -840,21 +717,18 @@ with tab_sandbox:
         else:
             with st.spinner("Searching vector space..."):
                 raw_results = vectordb.similarity_search_with_score(test_query, k=test_k)
-                
+
                 if not raw_results:
                     st.info("No matching chunks retrieved.")
                 else:
                     st.success(f"Retrieved {len(raw_results)} chunks for: *'{test_query}'*")
-                    
-                    # Overview table with Match Confidence Percentage
+
                     summary_rows = []
                     for rank, (doc, score) in enumerate(raw_results, start=1):
-                        conf = max(0, min(100, int(100 / (1 + float(score)))))
                         summary_rows.append({
                             "Rank": rank,
                             "Document": os.path.basename(doc.metadata.get("source", "N/A")),
-                            "Page": doc.metadata.get("page", "N/A"),
-                            "Match Score": f"{conf}%",
+                            "Page": rag.page_label(doc),
                             "Distance": round(float(score), 4),
                             "Content Excerpt": doc.page_content[:180].replace("\n", " ") + "..."
                         })
@@ -862,9 +736,8 @@ with tab_sandbox:
 
                     st.markdown("#### 📑 Full Chunk Inspection")
                     for rank, (doc, score) in enumerate(raw_results, start=1):
-                        conf = max(0, min(100, int(100 / (1 + float(score)))))
                         with st.expander(
-                            f"Chunk #{rank} | {os.path.basename(doc.metadata.get('source', 'N/A'))} | Page {doc.metadata.get('page', 'N/A')} (Match: {conf}%, Dist: {score:.4f})",
+                            f"Chunk #{rank} | {os.path.basename(doc.metadata.get('source', 'N/A'))} | Page {rag.page_label(doc)} (Distance: {score:.4f})",
                             expanded=(rank == 1)
                         ):
                             st.code(doc.page_content, language="markdown")
