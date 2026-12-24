@@ -1,148 +1,62 @@
-# 🎓 ScholarRAG
+# ScholarRAG
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.45+-FF4B4B.svg)](https://streamlit.io)
-[![LangChain](https://img.shields.io/badge/LangChain-0.3+-green.svg)](https://www.langchain.com)
-[![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-orange.svg)](https://langchain-ai.github.io/langgraph/)
-[![Groq](https://img.shields.io/badge/Groq-Ultra--Fast%20Inference-f55036.svg)](https://groq.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+Ask questions about PDF textbooks and YouTube lectures. Check each answer against numbered passages, inspect retrieval without calling Groq, or export a study session as Markdown.
 
-**ScholarRAG** is a high-performance, responsive Retrieval-Augmented Generation (RAG) studio designed for deep academic document and lecture comprehension. Powered by **LangGraph**, **ChromaDB**, **intfloat/multilingual-e5-large**, and **Groq** ultra-fast LLM inference.
+## Run locally
 
----
+Use Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/). Install FFmpeg for lecture audio. The first run downloads the multilingual E5-large embedding model. Allow extra disk space and memory for local speech recognition.
 
-## 🌟 Key Features
-
-* **💬 Real-Time Streaming Academic QA**: Conversational interface with token-by-token streaming, topic starter chips, and conversation export to Markdown.
-* **📑 Transparent Grounding & Citations**: Automatic citation badges with source document name, page numbers, normalized Match Quality percentage, and expandable chunk inspection.
-* **📂 In-App Document Ingestion**: Drag-and-drop PDF upload directly in the web UI, plus automated YouTube lecture audio transcription via `FasterWhisper`.
-* **🔍 Diagnostic Retrieval Sandbox**: Test semantic search directly against ChromaDB vector space without invoking the LLM, enabling zero-token evaluation of retrieval quality.
-* **⚡ High Performance Caching**: Embeddings model, vector store connections, and LangGraph pipelines are cached in memory via `@st.cache_resource`, ensuring instantaneous interactions on reruns.
-* **🎨 Modern Scoped Design System**: Polished glassmorphic metric cards, responsive mobile/desktop layout, and accessible color-coded badges.
-
----
-
-## 🏗️ Architecture Overview
-
-```
-User Query ──► Vector Similarity Search (ChromaDB + E5-Large)
-                     │
-                     ▼
-             Top-K Context Chunks & Scores
-                     │
-                     ▼
-             LangGraph StateGraph Workflow (MemorySaver Checkpointer)
-                     │
-                     ▼
-             ChatGroq (Ultra-Fast LLM Inference: Qwen / LLaMA 3.3)
-                     │
-                     ▼
-             Real-Time Token Streaming with Citation Grounding Badges
-```
-
----
-
-## 📋 Prerequisites
-
-This project is configured for fast package management with [`uv`](https://docs.astral.sh/uv/):
-
-```bash
-# Install uv (macOS / Linux):
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Install uv (Windows PowerShell):
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-
-*(Alternatively, you can use standard `pip` or `conda` with Python 3.11+).*
-
----
-
-## 🚀 Quickstart Guide
-
-### 1. Clone the Repository
-```bash
-git clone https://github.com/your-username/scholar-rag.git
+```sh
+git clone https://github.com/241ai023/scholar-rag.git
 cd scholar-rag
-```
-
-### 2. Set Up Virtual Environment & Dependencies
-```bash
-# Create and activate environment using uv:
-uv venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install locked dependencies:
-uv sync
-```
-
-### 3. Configure Environment Variables
-Copy `.env.example` to `.env` and add your Groq API key:
-```bash
-cp .env.example .env
-```
-Inside `.env`:
-```env
-GROQ_API_KEY="your_groq_api_key_here"
-```
-*(Get a free API key at [console.groq.com](https://console.groq.com/)).*
-
-### 4. Run Data Ingestion (Optional)
-If you have documents already placed in `data/`, you can ingest them from the CLI:
-```bash
-uv run ingest.py
-```
-*(You can also upload PDFs directly inside the Streamlit web application).*
-
-### 5. Launch the Streamlit Studio
-```bash
+uv sync --locked
 uv run streamlit run app.py
 ```
-The application will launch at `http://localhost:8501`.
 
----
+For chat, create a local `.env` file containing `GROQ_API_KEY=your_key_here` and restart Streamlit. Keep the key private. Select a model enabled for your Groq account or enter its ID under **Custom...**. Without a key, you can still index documents and inspect the retrieval sandbox.
 
-## 📁 Repository Structure
+## Try it
 
+1. In **Knowledge Base**, add a text-based PDF up to 50 MB. Scanned pages require OCR first. Alternatively, enter an HTTPS YouTube link for a lecture you have permission to process.
+2. In **Retrieval Sandbox**, search for a phrase in the document. Check the filename, page and passage. Lower distance means a closer match. Distance does not measure answer accuracy.
+3. In **Academic QA**, ask a question, then try a follow-up such as “How does it work?” Expand the passages to check numbered references. The model can make mistakes.
+4. Export the conversation before clearing it. Clearing chat leaves the shared local index intact.
+
+## How it works
+
+```mermaid
+flowchart TD
+  A[PDF pages] --> C[Split text]
+  B[Lecture audio] --> W[Whisper transcript]
+  W --> C
+  C --> D[E5 embeddings]
+  D --> E[(Local Chroma index)]
+  Q[Question] --> R[Retrieve distinct passages]
+  E --> R
+  R --> S[Sandbox]
+  R --> G[Groq chat]
+  H[Recent session history] --> G
+  G --> O[Stream answer and show sources]
 ```
-.
-├── app.py                 # Main Streamlit web application & LangGraph pipeline
-├── config.py              # Centralized configuration (model, paths, chunk sizes)
-├── ingest.py              # Modular document ingestion (PDF & YouTube transcription)
-├── data/                  # Source documents directory (place PDFs here)
-├── docs/                  # Runtime directory (persisted Chroma vector store & audio)
-│   ├── chroma/            # Persisted ChromaDB embeddings (git-ignored)
-│   └── youtube/           # Cached YouTube audio files (git-ignored)
-├── pyproject.toml         # Dependency specifications & project metadata
-├── uv.lock                # Locked dependency tree
-├── .env.example           # Template for environment secrets
-├── .gitignore             # Protection rules for secrets, DB, and temporary caches
-└── README.md              # Documentation
+
+- **app.py** handles Streamlit controls, cached resources, streaming and exports.
+- **ingest.py** stages PDFs, transcribes lectures and updates chunks by source. Repeating an unchanged upload skips embedding existing chunks. Sync the PDF folder once to replace older random IDs for matching source paths. Files removed or renamed on disk can leave old sources in the index.
+- **rag.py** prepares retrieval queries, removes duplicate passage text and builds prompts with up to six previous messages. References are numbered separately for each answer.
+- **config.py** sets paths, embedding model and chunk sizes. Use a fresh index directory when switching embedding models.
+
+## Privacy and storage
+
+PDFs are saved in `data/` and vectors and extracted passages in `docs/chroma/`. Uploading a PDF with the same name replaces the local copy. Back up important files. A failed indexing run may leave the file and index out of sync. Retry **Sync PDF folder**. The local index is shared by sessions. Use this app in a trusted environment.
+
+Chat sends the question, selected passages and recent conversation to Groq. Avoid sensitive material. Check documents and local configuration before committing changes.
+
+## Verification
+
+```sh
+python -m compileall -q app.py config.py ingest.py rag.py
+python -m unittest discover -v
 ```
 
----
+The offline tests use simulated storage and loaders. They cover repeat indexing, replacement, failed writes, upload validation, transcription failure, retrieval and history limits. For a live check, upload the same PDF twice, verify that the second run adds zero passages, then check an answer against the original page.
 
-## ⚙️ Configuration Options
-
-Adjust parameters in [`config.py`](config.py) or dynamically in the Streamlit sidebar:
-
-| Parameter | Default | Description |
-| :--- | :--- | :--- |
-| `EMBEDDING_MODEL_NAME` | `intfloat/multilingual-e5-large` | Hugging Face embedding model |
-| `CHUNK_SIZE` | `2028` | Recursive splitter character chunk size |
-| `CHUNK_OVERLAP` | `250` | Character overlap between adjacent chunks |
-| `Retrieval Top-K` | `3` | Number of context chunks retrieved per turn |
-| `LLM Model` | `qwen/qwen3.8-27b` | Groq LLM architecture |
-
----
-
-## 🛡️ Security & Privacy Notice
-
-* `.env` is ignored by `.gitignore` by default. **Never commit your live API keys to version control.**
-* Vector store databases (`docs/chroma`) and downloaded audio (`docs/youtube`) are automatically ignored to prevent bloating repository size.
-
----
-
-## 📄 License
-
-Distributed under the [MIT License](LICENSE).
+See [LICENSE](LICENSE) for the MIT license.
