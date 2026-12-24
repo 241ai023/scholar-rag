@@ -1,0 +1,63 @@
+name: ScholarRAG checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m compileall -q app.py ingest.py config.py rag.py
+      - run: python -m unittest discover -v
+  storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install storage dependencies at locked versions
+        run: |
+          python - <<'PY'
+          import subprocess, sys, tomllib
+          packages = tomllib.load(open("uv.lock", "rb"))["package"]
+          required = {"chromadb", "langchain", "langchain-community", "pypdf"}
+          pins = [f"{p['name']}=={p['version']}" for p in packages if p["name"] in required]
+          assert len(pins) == len(required)
+          subprocess.check_call([sys.executable, "-m", "pip", "install", *pins])
+          PY
+      - name: Exercise persisted Chroma with offline embeddings
+        run: |
+          python - <<'PY'
+          from tempfile import TemporaryDirectory
+          from langchain_core.documents import Document
+          from langchain_core.embeddings import Embeddings
+          from langchain_community.vectorstores import Chroma
+          import ingest, rag
+
+          class Local(Embeddings):
+              def embed_documents(self, texts):
+                  return [self.embed_query(t) for t in texts]
+              def embed_query(self, text):
+                  return [float("RAM" in text), 1.0]
+
+          with TemporaryDirectory() as path:
+              model = Local()
+              def index(text):
+                  doc = Document(page_content=text, metadata={"source": "a.pdf", "page": 0})
+                  return ingest.split_and_embed_documents([doc], persist_directory=path, embeddings_instance=model)["added"]
+              assert index("RAM basics") == 1
+              assert index("RAM basics") == 0
+              assert index("RAM revised") == 1
+              store = Chroma(persist_directory=path, embedding_function=model)
+              hits = rag.retrieve(store, "RAM", [], 2)
+              assert len(hits) == 1 and hits[0]["text"] == "RAM revised"
+          PY
