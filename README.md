@@ -7,7 +7,7 @@ Ask questions about PDF textbooks and YouTube lectures. Check each answer agains
 Use Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/). Install FFmpeg for lecture audio. The first run downloads the multilingual E5-large embedding model. Allow extra disk space and memory for local speech recognition.
 
 ```sh
-git clone https://github.com/241ai023/scholar-rag.git
+git clone https://github.com/by-shafan/scholar-rag.git
 cd scholar-rag
 uv sync --locked
 uv run streamlit run app.py
